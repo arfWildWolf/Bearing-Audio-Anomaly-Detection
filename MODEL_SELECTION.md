@@ -4,7 +4,7 @@ This note records the selection criteria, evidence, and trade-offs behind the
 current bearing anomaly detector. It summarizes the decision from experiment
 artifacts; it is not a transcript of private chain-of-thought.
 
-## Current selection
+## Current supervised selection
 
 The current selected checkpoint is **`small_normal_rank`**, a small supervised
 MLP with empirical normal-score rank calibration. It was selected under the
@@ -15,6 +15,75 @@ The selection process compares models only inside a calibration partition.
 It reserves a separate labeled holdout for final evaluation. The current run
 uses five stratified folds, and selects among eligible candidates by mean
 cross-validated F1. Ties are broken by fewer false positives.
+
+## Separate unsupervised baseline
+
+The supervised workflow remains intact. A separate `unsupervised-train`
+command now trains a convolutional autoencoder only on normal recordings from
+`train/`. It uses a normal-only validation split for early stopping and a
+separate normal-only split for threshold calibration. Test labels are used
+only for final evaluation. This does not replace the supervised selection.
+
+On the current 200-clip test set, the unsupervised model reached F1 0.197,
+ROC AUC 0.513, and recall 0.120. These results are close to chance-level
+ranking and do not support selecting this baseline over the supervised model.
+The detailed results and artifacts are in [results.md](results.md).
+
+## Comparative unsupervised benchmark
+
+The follow-up benchmark adds four new normal-only methods and a rank-fusion
+ensemble without changing the historical oracle pipelines or saved metrics.
+All new methods use normal `train/` recordings for fitting and threshold
+calibration; anomaly labels are read only for the final test metrics. The
+ensemble's log-mel k-NN component is refit on normal clips and is not the
+historical supervised `small_knn_normal_rank` classifier.
+
+The new benchmark ranks the envelope k-NN first by DCASE Ω (0.607), followed
+by rank fusion (0.597), the dilated autoencoder (0.571), and ArcFace with
+Mahalanobis scoring (0.528). Those are results on the current held-out test
+set, not evidence that any model beats MERL. The repository has no MERL
+baseline artifact. See the [sorted benchmark table](outputs/comparative_study/benchmark_table.md)
+and [full results](results.md).
+
+## Non-destructive unsupervised extension
+
+A separate six-model run adds standalone `logmel_knn_normal_rank` and
+`envelope_dilated_fusion_ensemble`. The latter fuses only envelope k-NN,
+dilated-autoencoder, and log-mel k-NN normal-rank scores, with fixed weights
+0.45, 0.35, and 0.20. ArcFace is not part of this ensemble. The new fusion
+threshold is recalibrated from normal-only calibration ranks.
+
+In this run, log-mel k-NN led by Ω (0.618) and ROC AUC (0.652). The
+envelope/dilated/log-mel fusion reached Ω 0.601, above the previous
+envelope/log-mel/ArcFace fusion (0.597). The dilated autoencoder retained the
+highest pAUC (0.601). All six calibration FPRs remained at or below 0.1, while
+held-out FPR ranged from 0.18 to 0.57. These results remain evidence on this
+test split only and do not establish outperformance over MERL.
+
+The extension writes to
+[`outputs/comparative_study_extension/`](outputs/comparative_study_extension/)
+and leaves the original comparative-study artifacts intact. Its complete
+table and metrics are linked from [results.md](results.md).
+
+## Frequency-wise scorer and clean two-model fusion
+
+The next separate run adds `freqwise_logmel_knn_rank`: eight contiguous
+80-dimensional bands from the 640-dimensional log-mel summary, each
+L2-normalized and scored against normal fit clips with cosine k-NN. A
+temperature-scaled log-mean-exp aggregates band distances before empirical
+normal-rank calibration.
+
+`logmel_envelope_2model_fusion` blends only frequency-wise log-mel k-NN
+(0.65) and envelope k-NN (0.35). It excludes the dilated autoencoder and
+ArcFace, and recalibrates its threshold using normal calibration ranks. In
+this run, the fusion scored Ω 0.6332 and pAUC 0.612, the best Ω and pAUC among
+the benchmarked unsupervised models. Frequency-wise k-NN reached ROC AUC
+0.669. Fusion calibration FPR was 0.09; held-out FPR was 0.17.
+
+Against the user-provided MERL reference Ω 0.6407, the fusion remains 0.0075
+lower. This is not a matched-protocol comparison. Existing benchmark outputs
+remain intact; the eight-model table and metrics are in
+[`outputs/comparative_study_freqwise_extension/`](outputs/comparative_study_freqwise_extension/).
 
 ## Why this evaluation design
 

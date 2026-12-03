@@ -1,10 +1,10 @@
 # Local bearing anomaly detection
 
-This project trains a compact deep neural network locally to detect bearing
-anomalies from log-mel audio spectrogram statistics. It uses normal training
-recordings as labeled normal examples and uses a labeled calibration subset to
-train the classifier. A separate labeled subset calibrates its threshold, and
-the remaining test clips are held out for evaluation.
+This project provides separate supervised and unsupervised workflows for
+bearing anomaly detection from log-mel audio spectrograms. The supervised
+classifier uses labeled anomaly examples; the unsupervised autoencoder learns
+only from normal training recordings. Each workflow has separate commands,
+checkpoints, and result files.
 
 ## Setup
 
@@ -140,9 +140,121 @@ The trained model and evaluation artifacts are saved under `outputs/`:
   each candidate, with their scores and fold thresholds
 - `false_positive_review.csv` — held-out and threshold-validation normal clips
   sorted by distance above/below the decision threshold
+- `unsupervised/` — separate normal-only autoencoder checkpoint, metrics, and
+  per-file test scores
 
 Use `--data-dir`, `--output-dir`, `--epochs`, or `--evaluation-fraction` to
 override defaults.
+
+## Separate unsupervised detector
+
+Train a convolutional autoencoder using only normal recordings in `bearing/train`:
+
+```powershell
+python bearing_anomaly.py unsupervised-train --device cuda
+```
+
+The trainer splits those normal-only recordings into fit, early-stopping, and
+threshold-calibration partitions. Anomaly labels are not used for fitting,
+early stopping, normalization, or threshold selection. It sets an operating
+threshold from normal reconstruction errors, with a default strict calibration
+false-positive-rate cap of 0.1. It applies a domain-specific threshold only
+when that domain has at least 20 calibration recordings; otherwise it uses the
+pooled threshold.
+
+The labeled `bearing/test` set is read only after training and threshold
+calibration, for final evaluation metrics. This baseline does not replace or
+modify the supervised workflow. Its checkpoint, metrics, and per-file scores
+are saved under `outputs/unsupervised/`.
+
+Score new recordings with the separate checkpoint:
+
+```powershell
+python bearing_anomaly.py unsupervised-predict --device cuda --checkpoint outputs/unsupervised/bearing_unsupervised_autoencoder.pt path\to\recording.wav
+```
+
+The anomaly score is mean squared spectrogram reconstruction error, not a
+probability. See [results.md](results.md) for the recorded results of every
+evaluated model.
+
+## Full comparative study
+
+Run the four-model unsupervised benchmark alongside the preserved historical
+oracle results:
+
+```powershell
+python comparative_study.py --device cuda
+```
+
+The runner uses the existing mono log-mel loader, summary features, normal-rank
+scoring, and metric implementation. It writes to a new
+`outputs/comparative_study/` directory and refuses to overwrite a non-empty
+destination. Historical checkpoints and metric files are read-only inputs.
+
+The new models are:
+
+- `bearing_envelope_knn_rank` — high-frequency Hilbert envelope modulation
+  features with cosine k-NN
+- `arcface_attr_mahalanobis` — normal-only ArcFace training from filename
+  metadata, followed by cluster-wise Ledoit-Wolf scoring
+- `multiscale_dilated_ae_rank` — frame-level dilated convolutional
+  autoencoder with L1 and spectral-convergence loss
+- `hybrid_rank_fusion_ensemble` — equal-weight fusion of three calibrated
+  normal-rank scores
+
+The ensemble's `small_knn_normal_rank` component is fit separately on normal
+training clips. It does not reuse the historical supervised k-NN classifier.
+All four models use an 80/10/10 split of `bearing/train` for fitting,
+early-stopping, and normal-only rank/threshold calibration. The runner reads
+test labels only after fitting and calibration. Its new-model threshold FPR
+must be at or below 0.1 on that normal calibration partition.
+
+The report adds DCASE Ω, defined here as the harmonic mean of ROC AUC and
+standardized pAUC at FPR <= 0.1. The output includes a paradigm-grouped,
+Ω/pAUC-sorted `benchmark.csv`, `benchmark_table.md`, per-file scores, metrics,
+and new checkpoints. Historical and new rows retain their evaluation basis;
+cross-validation and held-out results are not directly comparable. No MERL
+result is present in the repository, so this benchmark does not claim
+outperformance over MERL.
+
+## Non-destructive unsupervised extension
+
+Run the six-model comparison, including the standalone log-mel scorer and the
+ArcFace-free envelope/dilated/log-mel rank fusion:
+
+```powershell
+python comparative_study.py --device cuda --output-dir outputs/comparative_study_extension
+```
+
+This re-evaluates all six unsupervised methods into a separate directory.
+Existing `outputs/comparative_study/` results remain unchanged. The new fusion
+uses fixed weights of 0.45 for envelope k-NN, 0.35 for the dilated
+autoencoder, and 0.20 for log-mel k-NN. Its threshold is calibrated on normal
+clips only. The extension's CSV and Markdown table include historical rows
+and all six unsupervised results, grouped by paradigm and sorted by Ω and
+pAUC descending.
+
+## Frequency-wise and two-model extension
+
+Run the eight-model comparison in another new directory:
+
+```powershell
+python comparative_study.py --device cuda --output-dir outputs/comparative_study_freqwise_extension
+```
+
+`freqwise_logmel_knn_rank` splits each 640-dimensional log-mel summary into
+eight contiguous 80-dimensional bands. It L2-normalizes each band, scores
+cosine k-NN distances against normal fit clips, and aggregates the band
+scores with temperature-scaled log-mean-exp before normal-rank calibration.
+`logmel_envelope_2model_fusion` blends only frequency-wise log-mel k-NN
+(0.65) and envelope k-NN (0.35), then calibrates its threshold on normal
+calibration ranks. It excludes both the dilated autoencoder and ArcFace.
+
+The two-model fusion scored Ω 0.6332 and pAUC 0.6117, with calibration FPR
+0.09 and held-out FPR 0.17. This is 0.0075 below the user-provided MERL
+reference Ω 0.6407; the benchmark does not establish a matched-protocol
+comparison. The new CSV and Markdown table retain historical rows, group by
+paradigm, and sort by Ω and pAUC descending.
 
 ## Score new recordings
 

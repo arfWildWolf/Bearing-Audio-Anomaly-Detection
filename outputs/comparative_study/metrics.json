@@ -1,0 +1,522 @@
+{
+  "dcase_omega_definition": "harmonic mean of ROC AUC and standardized pAUC at FPR <= 0.1",
+  "dcase_omega_formula": "2 * ROC_AUC * pAUC / (ROC_AUC + pAUC)",
+  "maximum_false_positive_rate": 0.1,
+  "strict_unsupervised_training_data": "train/ normal-only recordings; no test labels used until final evaluation",
+  "normal_partitions": {
+    "fit": 800,
+    "early_stopping": 100,
+    "threshold_calibration": 100
+  },
+  "seed": 42,
+  "device": "cuda",
+  "models": {
+    "bearing_envelope_knn_rank": {
+      "model": "bearing_envelope_knn_rank",
+      "paradigm": "Strictly Unsupervised",
+      "training_clips": 800,
+      "early_stopping_normal_clips": 100,
+      "threshold_calibration_normal_clips": 100,
+      "threshold_calibration_false_positives": 9,
+      "threshold_calibration_false_positive_rate": 0.09,
+      "maximum_false_positive_rate": 0.1,
+      "threshold": 0.8989898989898991,
+      "thresholds_by_domain": {
+        "source": 0.8989898989898991
+      },
+      "normal_rank_calibration": "fit/calibration use normal-only train/ recordings",
+      "evaluation_label_usage": "test labels read only after all model fitting and calibration",
+      "evaluation": {
+        "f1": 0.4645161290322581,
+        "f2": 0.3956043956043956,
+        "harmonic_mean_precision_recall": 0.464516129032258,
+        "precision": 0.6545454545454545,
+        "recall": 0.36,
+        "sensitivity": 0.36,
+        "specificity": 0.81,
+        "negative_predictive_value": 0.5586206896551724,
+        "accuracy": 0.585,
+        "balanced_accuracy": 0.585,
+        "geometric_mean_sensitivity_specificity": 0.54,
+        "matthews_correlation_coefficient": 0.19036345372499047,
+        "roc_auc": 0.62825,
+        "partial_roc_auc_fpr_0_1": 0.5876315789473684,
+        "average_precision": 0.6665963272244388,
+        "false_positives": 19,
+        "false_negatives": 64,
+        "true_positives": 36,
+        "true_negatives": 81,
+        "false_positive_rate": 0.18999999999999995,
+        "false_negative_rate": 0.64,
+        "fowlkes_mallows_index": 0.4854239009735343,
+        "confusion_matrix_normal_anomaly": [
+          [
+            81,
+            19
+          ],
+          [
+            64,
+            36
+          ]
+        ],
+        "samples": 200,
+        "anomalies": 100,
+        "dcase_harmonic_mean_omega": 0.6072623286114689
+      },
+      "checkpoint": "checkpoints\\bearing_envelope_knn_rank.pt"
+    },
+    "arcface_attr_mahalanobis": {
+      "model": "arcface_attr_mahalanobis",
+      "paradigm": "Strictly Unsupervised",
+      "training_clips": 800,
+      "early_stopping_normal_clips": 100,
+      "threshold_calibration_normal_clips": 100,
+      "threshold_calibration_false_positives": 10,
+      "threshold_calibration_false_positive_rate": 0.1,
+      "maximum_false_positive_rate": 0.1,
+      "threshold": 0.9090909090909092,
+      "thresholds_by_domain": {
+        "source": 0.8989898989898991
+      },
+      "normal_rank_calibration": "fit/calibration use normal-only train/ recordings",
+      "evaluation_label_usage": "test labels read only after all model fitting and calibration",
+      "evaluation": {
+        "f1": 0.5727272727272728,
+        "f2": 0.6057692307692307,
+        "harmonic_mean_precision_recall": 0.5727272727272728,
+        "precision": 0.525,
+        "recall": 0.63,
+        "sensitivity": 0.63,
+        "specificity": 0.43,
+        "negative_predictive_value": 0.5375,
+        "accuracy": 0.53,
+        "balanced_accuracy": 0.53,
+        "geometric_mean_sensitivity_specificity": 0.5204805471869242,
+        "matthews_correlation_coefficient": 0.06123724356957946,
+        "roc_auc": 0.54095,
+        "partial_roc_auc_fpr_0_1": 0.5147368421052632,
+        "average_precision": 0.5320717377752346,
+        "false_positives": 57,
+        "false_negatives": 37,
+        "true_positives": 63,
+        "true_negatives": 43,
+        "false_positive_rate": 0.5700000000000001,
+        "false_negative_rate": 0.37,
+        "fowlkes_mallows_index": 0.5751086853804245,
+        "confusion_matrix_normal_anomaly": [
+          [
+            43,
+            57
+          ],
+          [
+            37,
+            63
+          ]
+        ],
+        "samples": 200,
+        "anomalies": 100,
+        "dcase_harmonic_mean_omega": 0.5275179790657617
+      },
+      "checkpoint": "checkpoints\\arcface_attr_mahalanobis.pt",
+      "training": {
+        "epochs_trained": 13,
+        "best_epoch": 6,
+        "architecture": "640 -> 256 -> 64",
+        "angular_margin": 0.3,
+        "logit_scale": 30.0,
+        "normal_metadata_clusters": {
+          "section=00|domain=source|tags=none": 792,
+          "section=00|domain=target|tags=none": 8
+        }
+      }
+    },
+    "multiscale_dilated_ae_rank": {
+      "model": "multiscale_dilated_ae_rank",
+      "paradigm": "Strictly Unsupervised",
+      "training_clips": 800,
+      "early_stopping_normal_clips": 100,
+      "threshold_calibration_normal_clips": 100,
+      "threshold_calibration_false_positives": 9,
+      "threshold_calibration_false_positive_rate": 0.09,
+      "maximum_false_positive_rate": 0.1,
+      "threshold": 0.8989898989898991,
+      "thresholds_by_domain": {
+        "source": 0.8989898989898991
+      },
+      "normal_rank_calibration": "fit/calibration use normal-only train/ recordings",
+      "evaluation_label_usage": "test labels read only after all model fitting and calibration",
+      "evaluation": {
+        "f1": 0.3724137931034483,
+        "f2": 0.30337078651685395,
+        "harmonic_mean_precision_recall": 0.3724137931034483,
+        "precision": 0.6,
+        "recall": 0.27,
+        "sensitivity": 0.27,
+        "specificity": 0.82,
+        "negative_predictive_value": 0.5290322580645161,
+        "accuracy": 0.545,
+        "balanced_accuracy": 0.5449999999999999,
+        "geometric_mean_sensitivity_specificity": 0.4705316142407437,
+        "matthews_correlation_coefficient": 0.10776318121606493,
+        "roc_auc": 0.54385,
+        "partial_roc_auc_fpr_0_1": 0.6007894736842105,
+        "average_precision": 0.6354643072372067,
+        "false_positives": 18,
+        "false_negatives": 73,
+        "true_positives": 27,
+        "true_negatives": 82,
+        "false_positive_rate": 0.18000000000000005,
+        "false_negative_rate": 0.73,
+        "fowlkes_mallows_index": 0.40249223594996214,
+        "confusion_matrix_normal_anomaly": [
+          [
+            82,
+            18
+          ],
+          [
+            73,
+            27
+          ]
+        ],
+        "samples": 200,
+        "anomalies": 100,
+        "dcase_harmonic_mean_omega": 0.5709035251274247
+      },
+      "checkpoint": "checkpoints\\multiscale_dilated_ae_rank.pt",
+      "training": {
+        "epochs_trained": 40,
+        "best_epoch": 40,
+        "loss": "L1 + spectral convergence",
+        "dilations": [
+          1,
+          2,
+          4
+        ],
+        "score": "mean of the top 10% frame reconstruction errors"
+      }
+    },
+    "hybrid_rank_fusion_ensemble": {
+      "model": "hybrid_rank_fusion_ensemble",
+      "paradigm": "Strictly Unsupervised",
+      "training_clips": 800,
+      "early_stopping_normal_clips": 100,
+      "threshold_calibration_normal_clips": 100,
+      "threshold_calibration_false_positives": 9,
+      "threshold_calibration_false_positive_rate": 0.09,
+      "maximum_false_positive_rate": 0.1,
+      "threshold": 0.8215488215488216,
+      "thresholds_by_domain": {
+        "source": 0.8215488215488216
+      },
+      "normal_rank_calibration": "fit/calibration use normal-only train/ recordings",
+      "evaluation_label_usage": "test labels read only after all model fitting and calibration",
+      "evaluation": {
+        "f1": 0.5384615384615384,
+        "f2": 0.508298755186722,
+        "harmonic_mean_precision_recall": 0.5384615384615385,
+        "precision": 0.5975609756097561,
+        "recall": 0.49,
+        "sensitivity": 0.49,
+        "specificity": 0.67,
+        "negative_predictive_value": 0.5677966101694916,
+        "accuracy": 0.58,
+        "balanced_accuracy": 0.5800000000000001,
+        "geometric_mean_sensitivity_specificity": 0.5729746940310715,
+        "matthews_correlation_coefficient": 0.16265673587244894,
+        "roc_auc": 0.63215,
+        "partial_roc_auc_fpr_0_1": 0.5660526315789474,
+        "average_precision": 0.651962439869376,
+        "false_positives": 33,
+        "false_negatives": 51,
+        "true_positives": 49,
+        "true_negatives": 67,
+        "false_positive_rate": 0.32999999999999996,
+        "false_negative_rate": 0.51,
+        "fowlkes_mallows_index": 0.541114477766748,
+        "confusion_matrix_normal_anomaly": [
+          [
+            67,
+            33
+          ],
+          [
+            51,
+            49
+          ]
+        ],
+        "samples": 200,
+        "anomalies": 100,
+        "dcase_harmonic_mean_omega": 0.5972782259392907
+      },
+      "checkpoint": "checkpoints\\hybrid_rank_fusion_ensemble.pt",
+      "components": [
+        "small_knn_normal_rank",
+        "bearing_envelope_knn_rank",
+        "arcface_attr_mahalanobis"
+      ],
+      "fusion": "equal-weight mean of three normal-rank scores"
+    }
+  },
+  "benchmark_rows_sorted_by_paradigm_omega_pauc": [
+    {
+      "paradigm": "Supervised Oracle",
+      "model": "Small MLP + kNN and autoencoder features",
+      "evaluation_basis": "5-fold CV mean on historical calibration data",
+      "dcase_omega": 0.7499781704542844,
+      "roc_auc": 0.7821428571428571,
+      "pauc_fpr_0_1": 0.7203544575725027,
+      "f1": 0.47044444444444444,
+      "precision": 0.95,
+      "recall": 0.34285714285714286,
+      "specificity": 0.9857142857142858,
+      "false_positives": 1,
+      "false_negatives": 46,
+      "samples": 140
+    },
+    {
+      "paradigm": "Supervised Oracle",
+      "model": "Small MLP + kNN",
+      "evaluation_basis": "5-fold CV mean on historical calibration data",
+      "dcase_omega": 0.7370372081708757,
+      "roc_auc": 0.7801020408163266,
+      "pauc_fpr_0_1": 0.6984783387039026,
+      "f1": 0.4714248366013072,
+      "precision": 0.9333333333333332,
+      "recall": 0.34285714285714286,
+      "specificity": 0.9857142857142858,
+      "false_positives": 1,
+      "false_negatives": 46,
+      "samples": 140
+    },
+    {
+      "paradigm": "Supervised Oracle",
+      "model": "Small MLP + normal training examples",
+      "evaluation_basis": "5-fold CV mean on historical calibration data",
+      "dcase_omega": 0.7317281750701379,
+      "roc_auc": 0.7693877551020409,
+      "pauc_fpr_0_1": 0.6975832438238453,
+      "f1": 0.4930794633642931,
+      "precision": 0.9199999999999999,
+      "recall": 0.37142857142857144,
+      "specificity": 0.9714285714285715,
+      "false_positives": 2,
+      "false_negatives": 44,
+      "samples": 140
+    },
+    {
+      "paradigm": "Supervised Oracle",
+      "model": "Large MLP + kNN",
+      "evaluation_basis": "5-fold CV mean on historical calibration data",
+      "dcase_omega": 0.719849377003504,
+      "roc_auc": 0.7938775510204081,
+      "pauc_fpr_0_1": 0.6584496956677408,
+      "f1": 0.5131630954857499,
+      "precision": 0.7849999999999999,
+      "recall": 0.4,
+      "specificity": 0.9285714285714286,
+      "false_positives": 5,
+      "false_negatives": 42,
+      "samples": 140
+    },
+    {
+      "paradigm": "Supervised Oracle",
+      "model": "Large MLP",
+      "evaluation_basis": "5-fold CV mean on historical calibration data",
+      "dcase_omega": 0.7093350641212148,
+      "roc_auc": 0.7729591836734695,
+      "pauc_fpr_0_1": 0.6553884711779449,
+      "f1": 0.4984444807671352,
+      "precision": 0.7742857142857142,
+      "recall": 0.3857142857142857,
+      "specificity": 0.9285714285714286,
+      "false_positives": 5,
+      "false_negatives": 43,
+      "samples": 140
+    },
+    {
+      "paradigm": "Supervised Oracle",
+      "model": "RBF SVM",
+      "evaluation_basis": "5-fold CV mean on historical calibration data",
+      "dcase_omega": 0.7062268851130157,
+      "roc_auc": 0.7744897959183673,
+      "pauc_fpr_0_1": 0.6490225563909775,
+      "f1": 0.6065907522429261,
+      "precision": 0.8606349206349206,
+      "recall": 0.48571428571428577,
+      "specificity": 0.9142857142857143,
+      "false_positives": 6,
+      "false_negatives": 36,
+      "samples": 140
+    },
+    {
+      "paradigm": "Supervised Oracle",
+      "model": "RBF SVM + kNN",
+      "evaluation_basis": "5-fold CV mean on historical calibration data",
+      "dcase_omega": 0.7016649643376498,
+      "roc_auc": 0.7816326530612245,
+      "pauc_fpr_0_1": 0.6365413533834587,
+      "f1": 0.6185366798639109,
+      "precision": 0.8676434676434678,
+      "recall": 0.5,
+      "specificity": 0.9142857142857143,
+      "false_positives": 6,
+      "false_negatives": 35,
+      "samples": 140
+    },
+    {
+      "paradigm": "Supervised Oracle",
+      "model": "Selected supervised small_normal_rank",
+      "evaluation_basis": "Held-out labeled subset",
+      "dcase_omega": 0.6820348420297803,
+      "roc_auc": 0.7811111111111111,
+      "pauc_fpr_0_1": 0.6052631578947368,
+      "f1": 0.4,
+      "precision": 0.8,
+      "recall": 0.26666666666666666,
+      "specificity": 0.9333333333333333,
+      "false_positives": 2,
+      "false_negatives": 22,
+      "samples": 60
+    },
+    {
+      "paradigm": "Supervised Oracle",
+      "model": "Supervised MLP + kNN + autoencoder feature stack",
+      "evaluation_basis": "Held-out labeled subset",
+      "dcase_omega": 0.6605345366192295,
+      "roc_auc": 0.7688888888888888,
+      "pauc_fpr_0_1": 0.5789473684210527,
+      "f1": 0.4,
+      "precision": 0.8,
+      "recall": 0.26666666666666666,
+      "specificity": 0.9333333333333333,
+      "false_positives": 2,
+      "false_negatives": 22,
+      "samples": 60
+    },
+    {
+      "paradigm": "Supervised Oracle",
+      "model": "Small MLP, calibration only + kNN",
+      "evaluation_basis": "5-fold CV mean on historical calibration data",
+      "dcase_omega": 0.6294111321006818,
+      "roc_auc": 0.7173469387755101,
+      "pauc_fpr_0_1": 0.5606802721088434,
+      "f1": 0.42785640572018274,
+      "precision": 0.7514285714285714,
+      "recall": 0.3142857142857143,
+      "specificity": 0.8857142857142856,
+      "false_positives": 8,
+      "false_negatives": 48,
+      "samples": 140
+    },
+    {
+      "paradigm": "Supervised Oracle",
+      "model": "Small MLP, calibration examples only",
+      "evaluation_basis": "5-fold CV mean on historical calibration data",
+      "dcase_omega": 0.6251851690127775,
+      "roc_auc": 0.7183673469387756,
+      "pauc_fpr_0_1": 0.5534013605442176,
+      "f1": 0.3862348178137651,
+      "precision": 0.7033333333333334,
+      "recall": 0.2857142857142857,
+      "specificity": 0.8714285714285713,
+      "false_positives": 9,
+      "false_negatives": 50,
+      "samples": 140
+    },
+    {
+      "paradigm": "Supervised Oracle",
+      "model": "Dual-channel near/far supervised candidate",
+      "evaluation_basis": "No real mono-data evaluation; synthetic smoke test only",
+      "dcase_omega": null,
+      "roc_auc": null,
+      "pauc_fpr_0_1": null,
+      "f1": null,
+      "precision": null,
+      "recall": null,
+      "specificity": null,
+      "false_positives": null,
+      "false_negatives": null,
+      "samples": null
+    },
+    {
+      "paradigm": "Strictly Unsupervised",
+      "model": "bearing_envelope_knn_rank",
+      "evaluation_basis": "Held-out labeled test set (normal-only train/calibration)",
+      "dcase_omega": 0.6072623286114689,
+      "roc_auc": 0.62825,
+      "pauc_fpr_0_1": 0.5876315789473684,
+      "f1": 0.4645161290322581,
+      "precision": 0.6545454545454545,
+      "recall": 0.36,
+      "specificity": 0.81,
+      "false_positives": 19,
+      "false_negatives": 64,
+      "samples": 200
+    },
+    {
+      "paradigm": "Strictly Unsupervised",
+      "model": "hybrid_rank_fusion_ensemble",
+      "evaluation_basis": "Held-out labeled test set (normal-only train/calibration)",
+      "dcase_omega": 0.5972782259392907,
+      "roc_auc": 0.63215,
+      "pauc_fpr_0_1": 0.5660526315789474,
+      "f1": 0.5384615384615384,
+      "precision": 0.5975609756097561,
+      "recall": 0.49,
+      "specificity": 0.67,
+      "false_positives": 33,
+      "false_negatives": 51,
+      "samples": 200
+    },
+    {
+      "paradigm": "Strictly Unsupervised",
+      "model": "multiscale_dilated_ae_rank",
+      "evaluation_basis": "Held-out labeled test set (normal-only train/calibration)",
+      "dcase_omega": 0.5709035251274247,
+      "roc_auc": 0.54385,
+      "pauc_fpr_0_1": 0.6007894736842105,
+      "f1": 0.3724137931034483,
+      "precision": 0.6,
+      "recall": 0.27,
+      "specificity": 0.82,
+      "false_positives": 18,
+      "false_negatives": 73,
+      "samples": 200
+    },
+    {
+      "paradigm": "Strictly Unsupervised",
+      "model": "arcface_attr_mahalanobis",
+      "evaluation_basis": "Held-out labeled test set (normal-only train/calibration)",
+      "dcase_omega": 0.5275179790657617,
+      "roc_auc": 0.54095,
+      "pauc_fpr_0_1": 0.5147368421052632,
+      "f1": 0.5727272727272728,
+      "precision": 0.525,
+      "recall": 0.63,
+      "specificity": 0.43,
+      "false_positives": 57,
+      "false_negatives": 37,
+      "samples": 200
+    },
+    {
+      "paradigm": "Strictly Unsupervised",
+      "model": "Historical normal-only reconstruction autoencoder",
+      "evaluation_basis": "Full labeled test set",
+      "dcase_omega": 0.5171472622082461,
+      "roc_auc": 0.5133000000000001,
+      "pauc_fpr_0_1": 0.5210526315789473,
+      "f1": 0.19672131147540983,
+      "precision": 0.5454545454545454,
+      "recall": 0.12,
+      "specificity": 0.9,
+      "false_positives": 10,
+      "false_negatives": 88,
+      "samples": 200
+    }
+  ],
+  "historical_sources_read_only": [
+    "outputs/model_comparison.json",
+    "outputs/metrics.json",
+    "outputs/autoencoder_feature_stack_candidate/metrics.json",
+    "outputs/unsupervised/metrics.json"
+  ]
+}

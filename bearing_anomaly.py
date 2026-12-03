@@ -251,6 +251,29 @@ class AutoencoderFeatureExtractor(nn.Module):
         )
 
 
+class SpectrogramAutoencoder(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.encoder = nn.Sequential(
+            nn.Conv2d(1, 16, kernel_size=4, stride=2, padding=1),
+            nn.ReLU(),
+            nn.Conv2d(16, 32, kernel_size=4, stride=2, padding=1),
+            nn.ReLU(),
+            nn.Conv2d(32, 16, kernel_size=4, stride=2, padding=1),
+            nn.ReLU(),
+        )
+        self.decoder = nn.Sequential(
+            nn.ConvTranspose2d(16, 32, kernel_size=4, stride=2, padding=1),
+            nn.ReLU(),
+            nn.ConvTranspose2d(32, 16, kernel_size=4, stride=2, padding=1),
+            nn.ReLU(),
+            nn.ConvTranspose2d(16, 1, kernel_size=4, stride=2, padding=1),
+        )
+
+    def forward(self, values: torch.Tensor) -> torch.Tensor:
+        return self.decoder(self.encoder(values))
+
+
 ARCHITECTURES: dict[str, tuple[int, ...]] = {
     "small": (256, 64),
     "large": (512, 256, 128),
@@ -628,6 +651,67 @@ def _maximum_fpr_threshold(
     return float(np.nextafter(descending[boundary_index], np.inf))
 
 
+def _reconstruction_errors(
+    model: SpectrogramAutoencoder,
+    features: np.ndarray,
+    device: torch.device,
+    batch_size: int,
+) -> np.ndarray:
+    if not len(features):
+        raise ValueError("Cannot score an empty spectrogram batch.")
+    model.eval()
+    errors: list[np.ndarray] = []
+    with torch.no_grad():
+        for start in range(0, len(features), batch_size):
+            batch = torch.from_numpy(features[start : start + batch_size]).to(device)
+            reconstructed = model(batch)
+            batch_errors = (reconstructed - batch).square().mean(dim=(1, 2, 3))
+            errors.append(batch_errors.cpu().numpy())
+    return np.concatenate(errors)
+
+
+def _domain_strata(paths: list[Path], test_fraction: float) -> np.ndarray | None:
+    domains = np.asarray([_domain(path) or "all" for path in paths])
+    _, counts = np.unique(domains, return_counts=True)
+    test_count = int(np.ceil(len(paths) * test_fraction))
+    train_count = len(paths) - test_count
+    if (
+        len(counts) > 1
+        and counts.min() >= 2
+        and test_count >= len(counts)
+        and train_count >= len(counts)
+    ):
+        return domains
+    return None
+
+
+def _split_unsupervised_normal_paths(
+    paths: list[Path], seed: int
+) -> tuple[list[Path], list[Path], list[Path]]:
+    if len(paths) < 30:
+        raise ValueError(
+            "Unsupervised training requires at least 30 WAV files in the normal-only train directory."
+        )
+    fit_indices, holdout_indices = train_test_split(
+        np.arange(len(paths)),
+        test_size=0.2,
+        random_state=seed,
+        stratify=_domain_strata(paths, 0.2),
+    )
+    holdout_paths = [paths[index] for index in holdout_indices]
+    validation_indices, threshold_indices = train_test_split(
+        np.arange(len(holdout_paths)),
+        test_size=0.5,
+        random_state=seed,
+        stratify=_domain_strata(holdout_paths, 0.5),
+    )
+    return (
+        [paths[index] for index in fit_indices],
+        [holdout_paths[index] for index in validation_indices],
+        [holdout_paths[index] for index in threshold_indices],
+    )
+
+
 def _set_seed(seed: int) -> None:
     random.seed(seed)
     np.random.seed(seed)
@@ -844,6 +928,250 @@ def _fit_classifier(
         model = _prune_mlp(model, prune_keep_fraction)
         model = fit_stage(model)
     return model
+
+
+def train_unsupervised(args: argparse.Namespace) -> dict[str, object]:
+    _set_seed(args.seed)
+    data_dir: Path = args.data_dir
+    output_dir: Path = args.output_dir
+    output_dir.mkdir(parents=True, exist_ok=True)
+    train_paths = sorted((data_dir / "train").glob("*.wav"))
+    if not train_paths:
+        raise FileNotFoundError(f"No WAV files were found in {data_dir / 'train'}.")
+    fit_paths, validation_paths, threshold_paths = _split_unsupervised_normal_paths(
+        train_paths, args.seed
+    )
+    print(
+        "Extracting normal training features "
+        f"(fit={len(fit_paths)}, validation={len(validation_paths)}, "
+        f"threshold calibration={len(threshold_paths)})..."
+    )
+    raw_fit_features = load_features(fit_paths)[:, None, :, :]
+    raw_validation_features = load_features(validation_paths)[:, None, :, :]
+    raw_threshold_features = load_features(threshold_paths)[:, None, :, :]
+    mean = raw_fit_features.mean(axis=(0, 1, 3))
+    std = np.maximum(raw_fit_features.std(axis=(0, 1, 3)), 1e-4)
+    fit_features = _normalize(raw_fit_features, mean, std)
+    validation_features = _normalize(raw_validation_features, mean, std)
+    threshold_features = _normalize(raw_threshold_features, mean, std)
+
+    device = _get_device(args.device)
+    model = SpectrogramAutoencoder().to(device)
+    optimizer = torch.optim.Adam(model.parameters(), lr=args.learning_rate)
+    generator = torch.Generator().manual_seed(args.seed)
+    loader = DataLoader(
+        TensorDataset(torch.from_numpy(fit_features)),
+        batch_size=args.batch_size,
+        shuffle=True,
+        generator=generator,
+    )
+    best_state: dict[str, torch.Tensor] | None = None
+    best_validation_loss = float("inf")
+    best_epoch = 0
+    epochs_without_improvement = 0
+    history: list[dict[str, float | int]] = []
+    for epoch in range(1, args.epochs + 1):
+        model.train()
+        train_loss_sum = 0.0
+        train_sample_count = 0
+        for (batch,) in loader:
+            batch = batch.to(device)
+            optimizer.zero_grad(set_to_none=True)
+            loss = F.mse_loss(model(batch), batch)
+            loss.backward()
+            optimizer.step()
+            train_loss_sum += float(loss.item()) * len(batch)
+            train_sample_count += len(batch)
+
+        validation_errors = _reconstruction_errors(
+            model, validation_features, device, args.batch_size
+        )
+        validation_loss = float(validation_errors.mean())
+        train_loss = train_loss_sum / train_sample_count
+        history.append(
+            {
+                "epoch": epoch,
+                "train_loss": train_loss,
+                "validation_loss": validation_loss,
+            }
+        )
+        print(
+            f"Epoch {epoch}/{args.epochs}: "
+            f"train_loss={train_loss:.6f}, validation_loss={validation_loss:.6f}"
+        )
+        if validation_loss < best_validation_loss:
+            best_validation_loss = validation_loss
+            best_epoch = epoch
+            best_state = {
+                name: tensor.detach().cpu().clone()
+                for name, tensor in model.state_dict().items()
+            }
+            epochs_without_improvement = 0
+        else:
+            epochs_without_improvement += 1
+            if epochs_without_improvement >= args.early_stopping_patience:
+                break
+
+    if best_state is None:
+        raise RuntimeError("Unsupervised training did not produce a model checkpoint.")
+    model.load_state_dict(best_state)
+    model.to(device)
+    threshold_scores = _reconstruction_errors(
+        model, threshold_features, device, args.batch_size
+    )
+    threshold = _maximum_fpr_threshold(
+        threshold_scores, args.maximum_false_positive_rate
+    )
+    scores_by_domain: dict[str, list[float]] = defaultdict(list)
+    for path, score in zip(threshold_paths, threshold_scores):
+        domain = _domain(path)
+        if domain is not None:
+            scores_by_domain[domain].append(float(score))
+    domain_thresholds = {
+        domain: _maximum_fpr_threshold(
+            np.asarray(scores, dtype=np.float64),
+            args.maximum_false_positive_rate,
+        )
+        for domain, scores in scores_by_domain.items()
+        if len(scores) >= 20
+    }
+    calibration_thresholds = np.asarray(
+        [
+            domain_thresholds.get(_domain(path), threshold)
+            for path in threshold_paths
+        ],
+        dtype=np.float64,
+    )
+    calibration_false_positives = int(
+        np.count_nonzero(threshold_scores >= calibration_thresholds)
+    )
+    checkpoint_path = output_dir / "bearing_unsupervised_autoencoder.pt"
+    torch.save(
+        {
+            "model_type": "normal_only_spectrogram_autoencoder",
+            "architecture": "conv2d_autoencoder_64x128",
+            "state_dict": best_state,
+            "mean": torch.from_numpy(mean.astype(np.float32)),
+            "std": torch.from_numpy(std.astype(np.float32)),
+            "threshold": threshold,
+            "thresholds_by_domain": domain_thresholds,
+            "maximum_false_positive_rate": args.maximum_false_positive_rate,
+            "seed": args.seed,
+        },
+        checkpoint_path,
+    )
+
+    test_paths = sorted((data_dir / "test").glob("*.wav"))
+    if not test_paths:
+        raise FileNotFoundError(f"No WAV files were found in {data_dir / 'test'}.")
+    test_labels = labels_from_paths(test_paths)
+    raw_test_features = load_features(test_paths)[:, None, :, :]
+    test_features = _normalize(raw_test_features, mean, std)
+    test_scores = _reconstruction_errors(model, test_features, device, args.batch_size)
+    test_thresholds = np.asarray(
+        [
+            domain_thresholds.get(_domain(path), threshold)
+            for path in test_paths
+        ],
+        dtype=np.float64,
+    )
+    test_predictions = (test_scores >= test_thresholds).astype(np.int64)
+    evaluation_metrics = _metrics(test_labels, test_predictions, test_scores)
+    report: dict[str, object] = {
+        "model": "unsupervised normal-only spectrogram autoencoder",
+        "architecture": "conv2d_autoencoder_64x128",
+        "score_definition": "mean squared reconstruction error over normalized log-mel bins",
+        "training_label_usage": "none; only files from train/ are used for fitting",
+        "threshold_label_usage": "none; threshold uses a held-out normal-only train/ partition",
+        "evaluation_label_usage": "test/ filename labels are used only for final metrics",
+        "threshold": threshold,
+        "thresholds_by_domain": domain_thresholds,
+        "maximum_false_positive_rate": args.maximum_false_positive_rate,
+        "threshold_calibration_normal_clips": len(threshold_paths),
+        "threshold_calibration_normal_clips_by_domain": {
+            domain: len(scores) for domain, scores in scores_by_domain.items()
+        },
+        "threshold_calibration_false_positives": calibration_false_positives,
+        "threshold_calibration_false_positive_rate": (
+            calibration_false_positives / len(threshold_paths)
+        ),
+        "training_partitions": {
+            "fit_normal_clips": len(fit_paths),
+            "early_stopping_normal_clips": len(validation_paths),
+            "threshold_calibration_normal_clips": len(threshold_paths),
+        },
+        "epochs_trained": len(history),
+        "best_epoch": best_epoch,
+        "best_validation_loss": best_validation_loss,
+        "training_history": history,
+        "seed": args.seed,
+        "device": str(device),
+        "test_clips": len(test_paths),
+        "evaluation": evaluation_metrics,
+        "checkpoint": checkpoint_path.name,
+    }
+    metrics_path = output_dir / "metrics.json"
+    metrics_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    scores_path = output_dir / "scores.csv"
+    with scores_path.open("w", newline="", encoding="utf-8") as file:
+        writer = csv.writer(file)
+        writer.writerow(
+            ["file", "label", "anomaly_score", "prediction", "threshold"]
+        )
+        for path, label, score, prediction, score_threshold in zip(
+            test_paths, test_labels, test_scores, test_predictions, test_thresholds
+        ):
+            writer.writerow(
+                [
+                    path.name,
+                    "anomaly" if label else "normal",
+                    f"{score:.8f}",
+                    int(prediction),
+                    f"{score_threshold:.8f}",
+                ]
+            )
+    print(f"\nHeld-out labeled evaluation: {json.dumps(evaluation_metrics)}")
+    print(f"Saved unsupervised model: {checkpoint_path}")
+    print(f"Saved metrics: {metrics_path}")
+    print(f"Saved scores: {scores_path}")
+    return report
+
+
+def predict_unsupervised(args: argparse.Namespace) -> None:
+    device = _get_device(args.device)
+    checkpoint = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
+    if not isinstance(checkpoint, dict) or checkpoint.get("model_type") != (
+        "normal_only_spectrogram_autoencoder"
+    ):
+        raise ValueError("Checkpoint is not an unsupervised autoencoder model.")
+    state_dict = checkpoint.get("state_dict")
+    if not isinstance(state_dict, dict):
+        raise ValueError("Unsupervised checkpoint does not contain a state_dict.")
+    model = SpectrogramAutoencoder().to(device)
+    model.load_state_dict(state_dict)
+    model.eval()
+    mean = np.asarray(checkpoint["mean"], dtype=np.float32)
+    std = np.asarray(checkpoint["std"], dtype=np.float32)
+    raw_features = load_features(args.files)[:, None, :, :]
+    features = _normalize(raw_features, mean, std)
+    scores = _reconstruction_errors(model, features, device, args.batch_size)
+    threshold = float(checkpoint["threshold"])
+    domain_thresholds = checkpoint.get("thresholds_by_domain", {})
+    device_name = torch.cuda.get_device_name(device) if device.type == "cuda" else "CPU"
+    print(f"Scoring on {device} ({device_name})")
+    for path, score in zip(args.files, scores):
+        path_threshold = float(domain_thresholds.get(_domain(path), threshold))
+        print(
+            json.dumps(
+                {
+                    "file": str(path),
+                    "anomaly_score": float(score),
+                    "score_kind": "mean squared reconstruction error",
+                    "threshold": path_threshold,
+                    "prediction": "anomaly" if score >= path_threshold else "normal",
+                }
+            )
+        )
 
 
 def train(args: argparse.Namespace) -> dict[str, object]:
@@ -2155,6 +2483,42 @@ def build_parser() -> argparse.ArgumentParser:
     )
     train_parser.set_defaults(handler=train)
 
+    unsupervised_train_parser = commands.add_parser(
+        "unsupervised-train",
+        help="train and evaluate a normal-only autoencoder detector",
+    )
+    unsupervised_train_parser.add_argument(
+        "--data-dir",
+        type=Path,
+        default=Path(__file__).resolve().parent / "bearing",
+        help="directory containing normal-only train/ and labeled test/ WAV files",
+    )
+    unsupervised_train_parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=Path(__file__).resolve().parent / "outputs" / "unsupervised",
+    )
+    unsupervised_train_parser.add_argument("--epochs", type=int, default=40)
+    unsupervised_train_parser.add_argument("--batch-size", type=int, default=32)
+    unsupervised_train_parser.add_argument("--learning-rate", type=float, default=1e-3)
+    unsupervised_train_parser.add_argument(
+        "--early-stopping-patience", type=int, default=7
+    )
+    unsupervised_train_parser.add_argument("--seed", type=int, default=42)
+    unsupervised_train_parser.add_argument(
+        "--maximum-false-positive-rate",
+        type=float,
+        default=0.1,
+        help="strict upper bound for normal training threshold-calibration FPR",
+    )
+    unsupervised_train_parser.add_argument(
+        "--device",
+        choices=("auto", "cpu", "cuda"),
+        default="auto",
+        help="compute device (auto uses CUDA when available)",
+    )
+    unsupervised_train_parser.set_defaults(handler=train_unsupervised)
+
     compare_parser = commands.add_parser(
         "compare", help="compare model strategies by cross-validated harmonic mean"
     )
@@ -2210,6 +2574,26 @@ def build_parser() -> argparse.ArgumentParser:
     )
     predict_parser.add_argument("files", type=Path, nargs="+")
     predict_parser.set_defaults(handler=predict)
+
+    unsupervised_predict_parser = commands.add_parser(
+        "unsupervised-predict",
+        help="score WAV files with a normal-only autoencoder checkpoint",
+    )
+    unsupervised_predict_parser.add_argument(
+        "--checkpoint",
+        type=Path,
+        required=True,
+        help="unsupervised autoencoder checkpoint from unsupervised-train",
+    )
+    unsupervised_predict_parser.add_argument(
+        "--device",
+        choices=("auto", "cpu", "cuda"),
+        default="auto",
+        help="compute device (auto uses CUDA when available)",
+    )
+    unsupervised_predict_parser.add_argument("--batch-size", type=int, default=32)
+    unsupervised_predict_parser.add_argument("files", type=Path, nargs="+")
+    unsupervised_predict_parser.set_defaults(handler=predict_unsupervised)
     return parser
 
 
@@ -2227,6 +2611,19 @@ def main() -> None:
         raise ValueError("--maximum-false-positive-rate must be between 0 and 1.")
     if args.command in ("train", "compare") and not 0.1 <= args.prune_keep_fraction < 1:
         raise ValueError("--prune-keep-fraction must be in [0.1, 1).")
+    if args.command == "unsupervised-train":
+        if args.epochs < 1:
+            raise ValueError("--epochs must be at least 1.")
+        if args.batch_size < 1:
+            raise ValueError("--batch-size must be at least 1.")
+        if args.early_stopping_patience < 1:
+            raise ValueError("--early-stopping-patience must be at least 1.")
+        if args.learning_rate <= 0:
+            raise ValueError("--learning-rate must be positive.")
+        if not 0 < args.maximum_false_positive_rate < 1:
+            raise ValueError("--maximum-false-positive-rate must be between 0 and 1.")
+    if args.command == "unsupervised-predict" and args.batch_size < 1:
+        raise ValueError("--batch-size must be at least 1.")
     args.handler(args)
 
 
