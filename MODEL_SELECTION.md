@@ -85,6 +85,65 @@ lower. This is not a matched-protocol comparison. Existing benchmark outputs
 remain intact; the eight-model table and metrics are in
 [`outputs/comparative_study_freqwise_extension/`](outputs/comparative_study_freqwise_extension/).
 
+## Frequency-wise envelope and transient-AE ablation
+
+The next version adds cosine k-NN over eight independently L2-normalized
+chunks of the 128-bin Hilbert-envelope modulation spectrum. It also evaluates
+the requested rank blends:
+
+- `freqwise_3way_fusion_ensemble`: 0.55 frequency-wise log-mel k-NN, 0.35
+  frequency-wise envelope k-NN, and 0.10 dilated AE.
+- `freqwise_2way_fusion_ensemble`: 0.60 frequency-wise log-mel k-NN and 0.40
+  frequency-wise envelope k-NN.
+
+All three added models met the 0.1 normal-calibration FPR cap with observed
+FPR 0.09. However, the envelope scorer reached Ω 0.4900, the three-way
+fusion Ω 0.5699, and the two-way fusion Ω 0.5652. The transient-AE view
+raised Ω slightly versus the new two-way ablation, but neither fusion
+approached the existing `logmel_envelope_2model_fusion` result (Ω 0.6332).
+That existing model remains 0.0075 below the user-provided Dis BEATs
+reference Ω 0.6407; this is not a matched-protocol comparison.
+
+The separate 11-model comparison preserves earlier outputs and is documented
+in [results.md](results.md), with artifacts under
+[`outputs/comparative_study_freqwise_fusion_extension/`](outputs/comparative_study_freqwise_fusion_extension/).
+
+## Full-envelope fusion alias
+
+The requested `freqwise_logmel_full_envelope_fusion` is the same 0.65/0.35
+blend already benchmarked as `logmel_envelope_2model_fusion`: frequency-wise
+log-mel k-NN plus the full envelope k-NN view. The separately named alias
+reproduced Ω 0.6332, pAUC 0.6117, and calibration FPR 0.09. It does not add
+independent model evidence or close the remaining gap to the user-provided
+Dis BEATs reference Ω 0.6407.
+
+The alias row is included in a new 12-model report without replacing prior
+results. See
+[`outputs/comparative_study_full_envelope_extension/`](outputs/comparative_study_full_envelope_extension/).
+
+## KMeans pseudo-attribute extension
+
+The latest non-destructive run adds a normal-only pseudo-attribute learner and
+a three-view rank fusion. KMeans with 10 clusters and random state 42 fits
+only the 800 normal fit clips' L2-normalized 640-dimensional log-mel features.
+A `640 -> 256 -> 64 -> 10` MLP learns KMeans assignments with cross-entropy,
+AdamW weight decay, and Gaussian feature noise (standard deviation 0.01).
+Cosine k-NN scores L2-normalized 64-dimensional embeddings against normal fit
+embeddings. The fusion uses 0.50 frequency-wise log-mel, 0.30 envelope, and
+0.20 pseudo-label normal-rank scores.
+
+Both models met the normal-calibration FPR cap: each observed 0.09 on 100
+normal calibration clips. The standalone pseudo-label learner reached Ω
+0.5872 and pAUC 0.5596. The three-view fusion reached Ω 0.6242 and pAUC
+0.5995, below the existing `logmel_envelope_2model_fusion` at Ω 0.6332.
+`merl_beater_3model_fusion` is an experiment name, not evidence of MERL
+outperformance; this run is not a matched-protocol comparison.
+
+The 14-new-model extension retains prior artifacts and sorts the complete
+paradigm-grouped table by Ω and then pAUC:
+[`outputs/comparative_study_pseudolabel_extension/`](outputs/comparative_study_pseudolabel_extension/).
+Its complete model results are recorded in [results.md](results.md).
+
 ## Why this evaluation design
 
 - **Use the labeled anomaly examples.** The initial unsupervised autoencoder

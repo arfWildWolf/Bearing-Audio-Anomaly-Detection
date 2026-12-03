@@ -286,3 +286,127 @@ Run the frequency-wise extension with:
 ```powershell
 python comparative_study.py --device cuda --output-dir outputs/comparative_study_freqwise_extension
 ```
+
+## Frequency-wise envelope and transient-AE fusion extension
+
+The envelope modulation scorer divides its 128-bin Hilbert-envelope spectrum
+into eight 16-feature chunks, L2-normalizes each chunk, and scores cosine
+k-NN distances against normal fit clips. Temperature-scaled log-mean-exp
+combines the chunk scores before normal-rank calibration.
+
+The two new rank fusions use only normal-rank calibrated component scores:
+
+- `freqwise_3way_fusion_ensemble`: 0.55 frequency-wise log-mel k-NN, 0.35
+  frequency-wise envelope k-NN, and 0.10 multiscale dilated AE.
+- `freqwise_2way_fusion_ensemble`: 0.60 frequency-wise log-mel k-NN and 0.40
+  frequency-wise envelope k-NN.
+
+Both thresholds were recalibrated on normal-only validation ranks. The run
+used 800 normal fit clips, 100 normal early-stopping clips, and 100 normal
+threshold-calibration clips. The 11-model table below sorts unsupervised
+results by Ω and pAUC descending.
+
+| Paradigm | Model | DCASE Ω | ROC AUC | pAUC@0.1 | F1 | Calibration FPR | Test FPR |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Strictly Unsupervised | `logmel_envelope_2model_fusion` | 0.6332 | 0.6563 | 0.6117 | 0.490 | 0.090 | 0.170 |
+| Strictly Unsupervised | `freqwise_logmel_knn_rank` | 0.6299 | 0.6689 | 0.5951 | 0.522 | 0.090 | 0.190 |
+| Strictly Unsupervised | `logmel_knn_normal_rank` | 0.6175 | 0.6520 | 0.5866 | 0.487 | 0.090 | 0.180 |
+| Strictly Unsupervised | `bearing_envelope_knn_rank` | 0.6073 | 0.6282 | 0.5876 | 0.465 | 0.090 | 0.190 |
+| Strictly Unsupervised | `envelope_dilated_fusion_ensemble` | 0.6019 | 0.6120 | 0.5921 | 0.430 | 0.090 | 0.170 |
+| Strictly Unsupervised | `hybrid_rank_fusion_ensemble` | 0.5973 | 0.6321 | 0.5661 | 0.538 | 0.090 | 0.330 |
+| Strictly Unsupervised | `multiscale_dilated_ae_rank` | 0.5706 | 0.5435 | 0.6006 | 0.378 | 0.090 | 0.160 |
+| Strictly Unsupervised | `freqwise_3way_fusion_ensemble` | 0.5699 | 0.6070 | 0.5371 | 0.384 | 0.090 | 0.180 |
+| Strictly Unsupervised | `freqwise_2way_fusion_ensemble` | 0.5652 | 0.6058 | 0.5297 | 0.343 | 0.090 | 0.160 |
+| Strictly Unsupervised | `arcface_attr_mahalanobis` | 0.5275 | 0.5410 | 0.5147 | 0.573 | 0.100 | 0.570 |
+| Strictly Unsupervised | `freqwise_envelope_knn_rank` | 0.4900 | 0.4771 | 0.5037 | 0.294 | 0.090 | 0.160 |
+
+All three added models met the 0.1 calibration-FPR constraint. However,
+frequency-wise envelope k-NN scored Ω 0.4900. The three-way and two-way
+fusions scored Ω 0.5699 and 0.5652. The transient-AE component raised Ω by
+0.0047 versus the two-way ablation, but both remained below the earlier
+`logmel_envelope_2model_fusion` result (Ω 0.6332). That previous fusion remains
+0.0075 below the user-provided Dis BEATs reference Ω 0.6407. These results do
+not establish a matched-protocol comparison or outperformance.
+
+The run writes to a new directory and leaves earlier outputs unchanged:
+[benchmark table](outputs/comparative_study_freqwise_fusion_extension/benchmark_table.md),
+[CSV export](outputs/comparative_study_freqwise_fusion_extension/benchmark.csv),
+[full metrics](outputs/comparative_study_freqwise_fusion_extension/metrics.json),
+and [per-file scores](outputs/comparative_study_freqwise_fusion_extension/per_file_scores.csv).
+The 11 checkpoints are in
+[`outputs/comparative_study_freqwise_fusion_extension/checkpoints/`](outputs/comparative_study_freqwise_fusion_extension/checkpoints/).
+
+Run this extension with:
+
+```powershell
+python comparative_study.py --device cuda --output-dir outputs/comparative_study_freqwise_fusion_extension
+```
+
+## Full-envelope fusion alias
+
+The requested `freqwise_logmel_full_envelope_fusion` is the same two-view
+blend already evaluated as `logmel_envelope_2model_fusion`: 0.65
+`freqwise_logmel_knn_rank` plus 0.35 `bearing_envelope_knn_rank`. The new
+name is recorded as an explicit alias, not a distinct architecture. Both
+reports use normal-only rank calibration and have identical metrics:
+
+| Model | DCASE Ω | ROC AUC | pAUC@0.1 | Calibration FPR | Test FPR |
+|---|---:|---:|---:|---:|---:|
+| `logmel_envelope_2model_fusion` | 0.6332 | 0.6563 | 0.6117 | 0.090 | 0.170 |
+| `freqwise_logmel_full_envelope_fusion` | 0.6332 | 0.6563 | 0.6117 | 0.090 | 0.170 |
+
+This leaves existing result files intact and adds the explicit alias in a
+separate 12-model output:
+[benchmark table](outputs/comparative_study_full_envelope_extension/benchmark_table.md),
+[CSV export](outputs/comparative_study_full_envelope_extension/benchmark.csv),
+[full metrics](outputs/comparative_study_full_envelope_extension/metrics.json),
+and [per-file scores](outputs/comparative_study_full_envelope_extension/per_file_scores.csv).
+The alias checkpoint and component checkpoints are in
+[`outputs/comparative_study_full_envelope_extension/checkpoints/`](outputs/comparative_study_full_envelope_extension/checkpoints/).
+
+Run this report with:
+
+```powershell
+python comparative_study.py --device cuda --output-dir outputs/comparative_study_full_envelope_extension
+```
+
+## KMeans pseudo-label learner and three-view fusion
+
+This non-destructive run adds two strictly unsupervised models. KMeans
+(`n_clusters=10`, `random_state=42`) fits only the 800 normal fit clips'
+L2-normalized 640-dimensional log-mel features. A `640 -> 256 -> 64 -> 10`
+MLP learns the resulting pseudo-labels using cross-entropy, AdamW
+(`weight_decay=0.0001`), and Gaussian feature noise (standard deviation
+0.01). L2-normalized 64-dimensional embeddings are scored by cosine k-NN
+against normal fit embeddings. Normal validation clips support early
+stopping; no anomaly labels are used before final test evaluation.
+
+`merl_beater_3model_fusion` combines calibrated normal-rank scores from
+frequency-wise log-mel k-NN (0.50), envelope k-NN (0.30), and the
+pseudo-label model (0.20). It excludes ArcFace and the dilated autoencoder.
+Both models met the calibration FPR cap with 0.09 on 100 normal calibration
+clips. Results below follow Ω, then pAUC, descending:
+
+| Model | DCASE Ω | ROC AUC | pAUC@0.1 | F1 | Calibration FPR | Test FPR |
+|---|---:|---:|---:|---:|---:|---:|
+| `merl_beater_3model_fusion` | 0.6242 | 0.6510 | 0.5995 | 0.509 | 0.090 | 0.230 |
+| `kmeans_pseudolabel_mlp_knn_rank` | 0.5872 | 0.6176 | 0.5596 | 0.471 | 0.090 | 0.170 |
+
+The three-view fusion did not exceed `logmel_envelope_2model_fusion`
+(Ω 0.6332). The experiment name does not assert MERL outperformance; results
+are not from a matched-protocol comparison.
+
+The full 14-new-model report retains all earlier runs and sorts rows by paradigm,
+Ω, and pAUC:
+[benchmark table](outputs/comparative_study_pseudolabel_extension/benchmark_table.md),
+[CSV export](outputs/comparative_study_pseudolabel_extension/benchmark.csv),
+[full metrics](outputs/comparative_study_pseudolabel_extension/metrics.json),
+and [per-file scores](outputs/comparative_study_pseudolabel_extension/per_file_scores.csv).
+The two new model checkpoints are in
+[`outputs/comparative_study_pseudolabel_extension/checkpoints/`](outputs/comparative_study_pseudolabel_extension/checkpoints/).
+
+Run this extension with:
+
+```powershell
+python comparative_study.py --device cuda --output-dir outputs/comparative_study_pseudolabel_extension
+```

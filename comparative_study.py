@@ -12,6 +12,7 @@ import numpy as np
 import soundfile as sf
 import torch
 from scipy.signal import butter, hilbert, resample_poly, sosfiltfilt
+from sklearn.cluster import KMeans
 from sklearn.covariance import LedoitWolf
 from sklearn.model_selection import train_test_split
 from sklearn.neighbors import NearestNeighbors
@@ -28,6 +29,10 @@ ENVELOPE_HIGH_FREQUENCY = 7_500.0
 ENVELOPE_LOW_FREQUENCY = 2_000.0
 FREQWISE_BAND_COUNT = 8
 FREQWISE_LOGMEANEXP_TEMPERATURE = 5.0
+PSEUDO_LABEL_CLUSTER_COUNT = 10
+PSEUDO_LABEL_RANDOM_STATE = 42
+PSEUDO_LABEL_NOISE_STD = 0.01
+PSEUDO_LABEL_WEIGHT_DECAY = 1e-4
 NEW_MODEL_NAMES = (
     "bearing_envelope_knn_rank",
     "arcface_attr_mahalanobis",
@@ -37,6 +42,12 @@ NEW_MODEL_NAMES = (
     "envelope_dilated_fusion_ensemble",
     "freqwise_logmel_knn_rank",
     "logmel_envelope_2model_fusion",
+    "freqwise_envelope_knn_rank",
+    "freqwise_3way_fusion_ensemble",
+    "freqwise_2way_fusion_ensemble",
+    "freqwise_logmel_full_envelope_fusion",
+    "kmeans_pseudolabel_mlp_knn_rank",
+    "merl_beater_3model_fusion",
 )
 ENVELOPE_DILATED_FUSION_WEIGHTS = {
     "bearing_envelope_knn_rank": 0.45,
@@ -46,6 +57,20 @@ ENVELOPE_DILATED_FUSION_WEIGHTS = {
 LOGMEL_ENVELOPE_FUSION_WEIGHTS = {
     "freqwise_logmel_knn_rank": 0.65,
     "bearing_envelope_knn_rank": 0.35,
+}
+FREQWISE_3WAY_FUSION_WEIGHTS = {
+    "freqwise_logmel_knn_rank": 0.55,
+    "freqwise_envelope_knn_rank": 0.35,
+    "multiscale_dilated_ae_rank": 0.10,
+}
+FREQWISE_2WAY_FUSION_WEIGHTS = {
+    "freqwise_logmel_knn_rank": 0.60,
+    "freqwise_envelope_knn_rank": 0.40,
+}
+PSEUDOLABEL_3MODEL_FUSION_WEIGHTS = {
+    "freqwise_logmel_knn_rank": 0.50,
+    "bearing_envelope_knn_rank": 0.30,
+    "kmeans_pseudolabel_mlp_knn_rank": 0.20,
 }
 
 
@@ -97,6 +122,22 @@ class MultiscaleDilatedAutoencoder(nn.Module):
 
     def forward(self, values: torch.Tensor) -> torch.Tensor:
         return self.decoder(self.encoder(values))
+
+
+class KMeansPseudoLabelMLP(nn.Module):
+    def __init__(self, input_dim: int, class_count: int) -> None:
+        super().__init__()
+        self.hidden = nn.Linear(input_dim, 256)
+        self.embedding_layer = nn.Linear(256, 64)
+        self.classifier = nn.Linear(64, class_count)
+
+    def embedding(self, values: torch.Tensor) -> torch.Tensor:
+        hidden = F.gelu(self.hidden(values))
+        embedding = F.gelu(self.embedding_layer(hidden))
+        return F.normalize(embedding, dim=1)
+
+    def forward(self, values: torch.Tensor) -> torch.Tensor:
+        return self.classifier(self.embedding(values))
 
 
 def _domain_strata(paths: list[Path], test_fraction: float) -> np.ndarray | None:
@@ -525,6 +566,122 @@ def _arcface_embeddings(
     return np.concatenate(chunks).astype(np.float32)
 
 
+def _fit_pseudolabel_mlp(
+    train_features: np.ndarray,
+    train_labels: np.ndarray,
+    validation_features: np.ndarray,
+    validation_labels: np.ndarray,
+    class_count: int,
+    device: torch.device,
+    epochs: int,
+    batch_size: int,
+    learning_rate: float,
+    patience: int,
+    seed: int,
+) -> tuple[KMeansPseudoLabelMLP, list[dict[str, float | int]], int]:
+    if len(train_features) != len(train_labels):
+        raise ValueError("Pseudo-label features and targets must have equal length.")
+    if len(validation_features) != len(validation_labels):
+        raise ValueError("Validation features and pseudo-labels must have equal length.")
+    if not np.all((0 <= train_labels) & (train_labels < class_count)):
+        raise ValueError("Training pseudo-labels are outside the configured classes.")
+    if not np.all((0 <= validation_labels) & (validation_labels < class_count)):
+        raise ValueError("Validation pseudo-labels are outside the configured classes.")
+    loader = DataLoader(
+        TensorDataset(
+            torch.from_numpy(train_features.astype(np.float32)),
+            torch.from_numpy(train_labels.astype(np.int64)),
+        ),
+        batch_size=batch_size,
+        shuffle=True,
+        generator=torch.Generator().manual_seed(seed),
+    )
+    model = KMeansPseudoLabelMLP(
+        train_features.shape[1], class_count
+    ).to(device)
+    optimizer = torch.optim.AdamW(
+        model.parameters(),
+        lr=learning_rate,
+        weight_decay=PSEUDO_LABEL_WEIGHT_DECAY,
+    )
+    validation_tensor = torch.from_numpy(
+        validation_features.astype(np.float32)
+    ).to(device)
+    validation_labels_tensor = torch.from_numpy(
+        validation_labels.astype(np.int64)
+    ).to(device)
+    best_loss = float("inf")
+    best_epoch = 0
+    best_state: dict[str, torch.Tensor] | None = None
+    stale_epochs = 0
+    history: list[dict[str, float | int]] = []
+    for epoch in range(1, epochs + 1):
+        model.train()
+        train_loss_sum = 0.0
+        sample_count = 0
+        for features, labels in loader:
+            features = features.to(device)
+            labels = labels.to(device)
+            noisy_features = (
+                features
+                + torch.randn_like(features) * PSEUDO_LABEL_NOISE_STD
+            )
+            optimizer.zero_grad(set_to_none=True)
+            loss = F.cross_entropy(model(noisy_features), labels)
+            loss.backward()
+            optimizer.step()
+            train_loss_sum += float(loss.item()) * len(labels)
+            sample_count += len(labels)
+        model.eval()
+        with torch.no_grad():
+            validation_loss = float(
+                F.cross_entropy(
+                    model(validation_tensor), validation_labels_tensor
+                ).item()
+            )
+        history.append(
+            {
+                "epoch": epoch,
+                "train_loss": train_loss_sum / sample_count,
+                "validation_loss": validation_loss,
+            }
+        )
+        if validation_loss < best_loss:
+            best_loss = validation_loss
+            best_epoch = epoch
+            best_state = {
+                name: tensor.detach().cpu().clone()
+                for name, tensor in model.state_dict().items()
+            }
+            stale_epochs = 0
+        else:
+            stale_epochs += 1
+            if stale_epochs >= patience:
+                break
+    if best_state is None:
+        raise RuntimeError("Pseudo-label MLP training did not produce a checkpoint.")
+    model.load_state_dict(best_state)
+    model.to(device).eval()
+    return model, history, best_epoch
+
+
+def _pseudolabel_embeddings(
+    model: KMeansPseudoLabelMLP,
+    features: np.ndarray,
+    device: torch.device,
+    batch_size: int,
+) -> np.ndarray:
+    chunks: list[np.ndarray] = []
+    model.eval()
+    with torch.no_grad():
+        for start in range(0, len(features), batch_size):
+            batch = torch.from_numpy(
+                features[start : start + batch_size].astype(np.float32)
+            ).to(device)
+            chunks.append(model.embedding(batch).cpu().numpy())
+    return np.concatenate(chunks).astype(np.float32)
+
+
 def _fit_mahalanobis(
     embeddings: np.ndarray, paths: list[Path]
 ) -> tuple[LedoitWolf, dict[str, LedoitWolf]]:
@@ -929,6 +1086,50 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, object]:
     small_calibration_raw = _cosine_knn_scores(
         small_fit, _l2_normalize(calibration_mel), args.knn_neighbors
     )
+    if fit_mel.shape[1] != 640:
+        raise ValueError(
+            "The pseudo-label MLP expects 640-dim log-mel features, "
+            f"got {fit_mel.shape[1]}."
+        )
+    pseudo_kmeans = KMeans(
+        n_clusters=PSEUDO_LABEL_CLUSTER_COUNT,
+        random_state=PSEUDO_LABEL_RANDOM_STATE,
+        n_init=10,
+    )
+    pseudo_fit_labels = pseudo_kmeans.fit_predict(small_fit)
+    if np.unique(pseudo_fit_labels).size != PSEUDO_LABEL_CLUSTER_COUNT:
+        raise RuntimeError(
+            "KMeans did not produce all ten normal pseudo-attribute clusters."
+        )
+    pseudo_validation_features = _l2_normalize(validation_mel)
+    pseudo_validation_labels = pseudo_kmeans.predict(pseudo_validation_features)
+    pseudo_mlp, pseudo_mlp_history, pseudo_mlp_best_epoch = _fit_pseudolabel_mlp(
+        small_fit,
+        pseudo_fit_labels,
+        pseudo_validation_features,
+        pseudo_validation_labels,
+        PSEUDO_LABEL_CLUSTER_COUNT,
+        device,
+        args.epochs,
+        args.batch_size,
+        args.learning_rate,
+        args.early_stopping_patience,
+        args.seed,
+    )
+    pseudo_fit_embeddings = _pseudolabel_embeddings(
+        pseudo_mlp, small_fit, device, args.batch_size
+    )
+    pseudo_validation_embeddings = _pseudolabel_embeddings(
+        pseudo_mlp, pseudo_validation_features, device, args.batch_size
+    )
+    pseudo_calibration_embeddings = _pseudolabel_embeddings(
+        pseudo_mlp, _l2_normalize(calibration_mel), device, args.batch_size
+    )
+    pseudo_calibration_raw = _cosine_knn_scores(
+        pseudo_fit_embeddings,
+        pseudo_calibration_embeddings,
+        args.knn_neighbors,
+    )
     freqwise_fit_bands = _frequencywise_bands(fit_mel)
     freqwise_calibration_bands = _frequencywise_bands(calibration_mel)
     freqwise_calibration_raw = _frequencywise_cosine_knn_scores(
@@ -939,6 +1140,15 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, object]:
 
     envelope_fit = _envelope_spectrum(fit_paths)
     envelope_calibration = _envelope_spectrum(calibration_paths)
+    freqwise_envelope_fit_bands = _frequencywise_bands(envelope_fit)
+    freqwise_envelope_calibration_bands = _frequencywise_bands(
+        envelope_calibration
+    )
+    freqwise_envelope_calibration_raw = _frequencywise_cosine_knn_scores(
+        freqwise_envelope_fit_bands,
+        freqwise_envelope_calibration_bands,
+        args.knn_neighbors,
+    )
     envelope_test: np.ndarray | None = None
     envelope_fit_features = _l2_normalize(
         np.concatenate([_l2_normalize(fit_mel), _l2_normalize(envelope_fit)], axis=1)
@@ -1036,6 +1246,12 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, object]:
     )
     small_test = _l2_normalize(test_mel)
     small_test_raw = _cosine_knn_scores(small_fit, small_test, args.knn_neighbors)
+    pseudo_test_embeddings = _pseudolabel_embeddings(
+        pseudo_mlp, small_test, device, args.batch_size
+    )
+    pseudo_test_raw = _cosine_knn_scores(
+        pseudo_fit_embeddings, pseudo_test_embeddings, args.knn_neighbors
+    )
     freqwise_test_bands = _frequencywise_bands(test_mel)
     freqwise_test_raw = _frequencywise_cosine_knn_scores(
         freqwise_fit_bands,
@@ -1043,6 +1259,12 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, object]:
         args.knn_neighbors,
     )
     envelope_test = _envelope_spectrum(test_paths)
+    freqwise_envelope_test_bands = _frequencywise_bands(envelope_test)
+    freqwise_envelope_test_raw = _frequencywise_cosine_knn_scores(
+        freqwise_envelope_fit_bands,
+        freqwise_envelope_test_bands,
+        args.knn_neighbors,
+    )
     envelope_test_features = _l2_normalize(
         np.concatenate(
             [_l2_normalize(test_mel), _l2_normalize(envelope_test)], axis=1
@@ -1066,9 +1288,17 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, object]:
     raw_scores = {
         "small_knn_normal_rank": (small_calibration_raw, small_test_raw),
         "logmel_knn_normal_rank": (small_calibration_raw, small_test_raw),
+        "kmeans_pseudolabel_mlp_knn_rank": (
+            pseudo_calibration_raw,
+            pseudo_test_raw,
+        ),
         "freqwise_logmel_knn_rank": (
             freqwise_calibration_raw,
             freqwise_test_raw,
+        ),
+        "freqwise_envelope_knn_rank": (
+            freqwise_envelope_calibration_raw,
+            freqwise_envelope_test_raw,
         ),
         "bearing_envelope_knn_rank": (
             envelope_calibration_raw,
@@ -1199,6 +1429,107 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, object]:
         "components": list(LOGMEL_ENVELOPE_FUSION_WEIGHTS),
         "weights": LOGMEL_ENVELOPE_FUSION_WEIGHTS,
         "fusion": "weighted mean of frequency-wise log-mel k-NN and envelope k-NN normal-rank scores",
+    }
+    full_envelope_fusion = _weighted_rank_fusion(
+        LOGMEL_ENVELOPE_FUSION_WEIGHTS,
+        feature_rows,
+        calibration_paths,
+        test_paths,
+        args.maximum_false_positive_rate,
+    )
+    feature_rows["freqwise_logmel_full_envelope_fusion"] = {
+        "calibration_scores": full_envelope_fusion["calibration_scores"],
+        "test_scores": full_envelope_fusion["test_scores"],
+        "test_thresholds": full_envelope_fusion["test_thresholds"],
+    }
+    calibrators["freqwise_logmel_full_envelope_fusion"] = {
+        "pooled_threshold": full_envelope_fusion["pooled_threshold"],
+        "thresholds_by_domain": full_envelope_fusion["thresholds_by_domain"],
+        "calibration_false_positives": full_envelope_fusion[
+            "calibration_false_positives"
+        ],
+        "calibration_false_positive_rate": full_envelope_fusion[
+            "calibration_false_positive_rate"
+        ],
+        "components": list(LOGMEL_ENVELOPE_FUSION_WEIGHTS),
+        "weights": LOGMEL_ENVELOPE_FUSION_WEIGHTS,
+        "fusion": "weighted mean of frequency-wise log-mel k-NN and full envelope k-NN normal-rank scores",
+        "equivalent_to": "logmel_envelope_2model_fusion",
+    }
+    pseudolabel_fusion = _weighted_rank_fusion(
+        PSEUDOLABEL_3MODEL_FUSION_WEIGHTS,
+        feature_rows,
+        calibration_paths,
+        test_paths,
+        args.maximum_false_positive_rate,
+    )
+    feature_rows["merl_beater_3model_fusion"] = {
+        "calibration_scores": pseudolabel_fusion["calibration_scores"],
+        "test_scores": pseudolabel_fusion["test_scores"],
+        "test_thresholds": pseudolabel_fusion["test_thresholds"],
+    }
+    calibrators["merl_beater_3model_fusion"] = {
+        "pooled_threshold": pseudolabel_fusion["pooled_threshold"],
+        "thresholds_by_domain": pseudolabel_fusion["thresholds_by_domain"],
+        "calibration_false_positives": pseudolabel_fusion[
+            "calibration_false_positives"
+        ],
+        "calibration_false_positive_rate": pseudolabel_fusion[
+            "calibration_false_positive_rate"
+        ],
+        "components": list(PSEUDOLABEL_3MODEL_FUSION_WEIGHTS),
+        "weights": PSEUDOLABEL_3MODEL_FUSION_WEIGHTS,
+        "fusion": "weighted mean of frequency-wise log-mel k-NN, envelope k-NN, and pseudo-label MLP k-NN normal-rank scores",
+    }
+    freqwise_3way_fusion = _weighted_rank_fusion(
+        FREQWISE_3WAY_FUSION_WEIGHTS,
+        feature_rows,
+        calibration_paths,
+        test_paths,
+        args.maximum_false_positive_rate,
+    )
+    feature_rows["freqwise_3way_fusion_ensemble"] = {
+        "calibration_scores": freqwise_3way_fusion["calibration_scores"],
+        "test_scores": freqwise_3way_fusion["test_scores"],
+        "test_thresholds": freqwise_3way_fusion["test_thresholds"],
+    }
+    calibrators["freqwise_3way_fusion_ensemble"] = {
+        "pooled_threshold": freqwise_3way_fusion["pooled_threshold"],
+        "thresholds_by_domain": freqwise_3way_fusion["thresholds_by_domain"],
+        "calibration_false_positives": freqwise_3way_fusion[
+            "calibration_false_positives"
+        ],
+        "calibration_false_positive_rate": freqwise_3way_fusion[
+            "calibration_false_positive_rate"
+        ],
+        "components": list(FREQWISE_3WAY_FUSION_WEIGHTS),
+        "weights": FREQWISE_3WAY_FUSION_WEIGHTS,
+        "fusion": "weighted mean of frequency-wise log-mel k-NN, frequency-wise envelope k-NN, and dilated autoencoder normal-rank scores",
+    }
+    freqwise_2way_fusion = _weighted_rank_fusion(
+        FREQWISE_2WAY_FUSION_WEIGHTS,
+        feature_rows,
+        calibration_paths,
+        test_paths,
+        args.maximum_false_positive_rate,
+    )
+    feature_rows["freqwise_2way_fusion_ensemble"] = {
+        "calibration_scores": freqwise_2way_fusion["calibration_scores"],
+        "test_scores": freqwise_2way_fusion["test_scores"],
+        "test_thresholds": freqwise_2way_fusion["test_thresholds"],
+    }
+    calibrators["freqwise_2way_fusion_ensemble"] = {
+        "pooled_threshold": freqwise_2way_fusion["pooled_threshold"],
+        "thresholds_by_domain": freqwise_2way_fusion["thresholds_by_domain"],
+        "calibration_false_positives": freqwise_2way_fusion[
+            "calibration_false_positives"
+        ],
+        "calibration_false_positive_rate": freqwise_2way_fusion[
+            "calibration_false_positive_rate"
+        ],
+        "components": list(FREQWISE_2WAY_FUSION_WEIGHTS),
+        "weights": FREQWISE_2WAY_FUSION_WEIGHTS,
+        "fusion": "weighted mean of frequency-wise log-mel k-NN and frequency-wise envelope k-NN normal-rank scores",
     }
 
     arcface_checkpoint = checkpoint_dir / "arcface_attr_mahalanobis.pt"
@@ -1383,6 +1714,39 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, object]:
             ],
         },
     )
+    freqwise_envelope_checkpoint = (
+        checkpoint_dir / "freqwise_envelope_knn_rank.pt"
+    )
+    _save_checkpoint(
+        freqwise_envelope_checkpoint,
+        {
+            "architecture": "freqwise_envelope_knn_rank",
+            "normal_reference_bands": _tensor(freqwise_envelope_fit_bands),
+            "feature_dimension": ENVELOPE_BINS,
+            "band_count": FREQWISE_BAND_COUNT,
+            "band_width": int(freqwise_envelope_fit_bands.shape[2]),
+            "neighbors": args.knn_neighbors,
+            "distance": "cosine",
+            "input_features": "Hilbert envelope modulation spectrum",
+            "band_aggregation": "temperature-scaled log-mean-exp",
+            "aggregation_temperature": FREQWISE_LOGMEANEXP_TEMPERATURE,
+            "normal_rank_reference": _tensor(
+                calibrators["freqwise_envelope_knn_rank"]["overall_reference"]
+            ),
+            "normal_rank_references_by_domain": {
+                name: _tensor(values)
+                for name, values in calibrators[
+                    "freqwise_envelope_knn_rank"
+                ]["references_by_domain"].items()
+            },
+            "threshold": calibrators["freqwise_envelope_knn_rank"][
+                "pooled_threshold"
+            ],
+            "thresholds_by_domain": calibrators["freqwise_envelope_knn_rank"][
+                "thresholds_by_domain"
+            ],
+        },
+    )
     weighted_fusion_checkpoint = (
         checkpoint_dir / "envelope_dilated_fusion_ensemble.pt"
     )
@@ -1426,6 +1790,133 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, object]:
             "maximum_false_positive_rate": args.maximum_false_positive_rate,
         },
     )
+    three_way_fusion_checkpoint = (
+        checkpoint_dir / "freqwise_3way_fusion_ensemble.pt"
+    )
+    _save_checkpoint(
+        three_way_fusion_checkpoint,
+        {
+            "architecture": "freqwise_3way_fusion_ensemble",
+            "fusion": calibrators["freqwise_3way_fusion_ensemble"]["fusion"],
+            "component_weights": FREQWISE_3WAY_FUSION_WEIGHTS,
+            "component_checkpoints": {
+                "freqwise_logmel_knn_rank": freqwise_checkpoint.name,
+                "freqwise_envelope_knn_rank": freqwise_envelope_checkpoint.name,
+                "multiscale_dilated_ae_rank": ae_checkpoint.name,
+            },
+            "normal_rank_calibration_scores": _tensor(
+                freqwise_3way_fusion["calibration_scores"]
+            ),
+            "threshold": freqwise_3way_fusion["pooled_threshold"],
+            "thresholds_by_domain": freqwise_3way_fusion["thresholds_by_domain"],
+            "maximum_false_positive_rate": args.maximum_false_positive_rate,
+        },
+    )
+    two_way_fusion_checkpoint = (
+        checkpoint_dir / "freqwise_2way_fusion_ensemble.pt"
+    )
+    _save_checkpoint(
+        two_way_fusion_checkpoint,
+        {
+            "architecture": "freqwise_2way_fusion_ensemble",
+            "fusion": calibrators["freqwise_2way_fusion_ensemble"]["fusion"],
+            "component_weights": FREQWISE_2WAY_FUSION_WEIGHTS,
+            "component_checkpoints": {
+                "freqwise_logmel_knn_rank": freqwise_checkpoint.name,
+                "freqwise_envelope_knn_rank": freqwise_envelope_checkpoint.name,
+            },
+            "normal_rank_calibration_scores": _tensor(
+                freqwise_2way_fusion["calibration_scores"]
+            ),
+            "threshold": freqwise_2way_fusion["pooled_threshold"],
+            "thresholds_by_domain": freqwise_2way_fusion["thresholds_by_domain"],
+            "maximum_false_positive_rate": args.maximum_false_positive_rate,
+        },
+    )
+    full_envelope_fusion_checkpoint = (
+        checkpoint_dir / "freqwise_logmel_full_envelope_fusion.pt"
+    )
+    _save_checkpoint(
+        full_envelope_fusion_checkpoint,
+        {
+            "architecture": "freqwise_logmel_full_envelope_fusion",
+            "alias_of": "logmel_envelope_2model_fusion",
+            "fusion": calibrators[
+                "freqwise_logmel_full_envelope_fusion"
+            ]["fusion"],
+            "component_weights": LOGMEL_ENVELOPE_FUSION_WEIGHTS,
+            "component_checkpoints": {
+                "freqwise_logmel_knn_rank": freqwise_checkpoint.name,
+                "bearing_envelope_knn_rank": envelope_checkpoint.name,
+            },
+            "normal_rank_calibration_scores": _tensor(
+                full_envelope_fusion["calibration_scores"]
+            ),
+            "threshold": full_envelope_fusion["pooled_threshold"],
+            "thresholds_by_domain": full_envelope_fusion["thresholds_by_domain"],
+            "maximum_false_positive_rate": args.maximum_false_positive_rate,
+        },
+    )
+    pseudolabel_checkpoint = (
+        checkpoint_dir / "kmeans_pseudolabel_mlp_knn_rank.pt"
+    )
+    _save_checkpoint(
+        pseudolabel_checkpoint,
+        {
+            "architecture": "kmeans_pseudolabel_mlp_knn_rank",
+            "state_dict": {
+                name: tensor.detach().cpu()
+                for name, tensor in pseudo_mlp.state_dict().items()
+            },
+            "kmeans_cluster_centers": _tensor(pseudo_kmeans.cluster_centers_),
+            "kmeans_cluster_count": PSEUDO_LABEL_CLUSTER_COUNT,
+            "kmeans_random_state": PSEUDO_LABEL_RANDOM_STATE,
+            "input_dimension": int(fit_mel.shape[1]),
+            "embedding_dimension": 64,
+            "weight_decay": PSEUDO_LABEL_WEIGHT_DECAY,
+            "training_feature_noise_std": PSEUDO_LABEL_NOISE_STD,
+            "normal_reference_embeddings": _tensor(pseudo_fit_embeddings),
+            "normal_rank_reference": _tensor(
+                calibrators["kmeans_pseudolabel_mlp_knn_rank"][
+                    "overall_reference"
+                ]
+            ),
+            "normal_rank_references_by_domain": {
+                name: _tensor(values)
+                for name, values in calibrators[
+                    "kmeans_pseudolabel_mlp_knn_rank"
+                ]["references_by_domain"].items()
+            },
+            "threshold": calibrators["kmeans_pseudolabel_mlp_knn_rank"][
+                "pooled_threshold"
+            ],
+            "thresholds_by_domain": calibrators[
+                "kmeans_pseudolabel_mlp_knn_rank"
+            ]["thresholds_by_domain"],
+        },
+    )
+    pseudolabel_fusion_checkpoint = (
+        checkpoint_dir / "merl_beater_3model_fusion.pt"
+    )
+    _save_checkpoint(
+        pseudolabel_fusion_checkpoint,
+        {
+            "architecture": "merl_beater_3model_fusion",
+            "fusion": calibrators["merl_beater_3model_fusion"]["fusion"],
+            "component_weights": PSEUDOLABEL_3MODEL_FUSION_WEIGHTS,
+            "component_checkpoints": {
+                "freqwise_logmel_knn_rank": freqwise_checkpoint.name,
+                "bearing_envelope_knn_rank": envelope_checkpoint.name,
+                "kmeans_pseudolabel_mlp_knn_rank": pseudolabel_checkpoint.name,
+            },
+            "normal_rank_calibration_scores": _tensor(
+                pseudolabel_fusion["calibration_scores"]
+            ),
+            "threshold": pseudolabel_fusion["pooled_threshold"],
+            "thresholds_by_domain": pseudolabel_fusion["thresholds_by_domain"],
+            "maximum_false_positive_rate": args.maximum_false_positive_rate,
+        },
+    )
     model_checkpoints.update(
         {
             "bearing_envelope_knn_rank": str(envelope_checkpoint.relative_to(output_dir)),
@@ -1443,6 +1934,24 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, object]:
             ),
             "logmel_envelope_2model_fusion": str(
                 two_model_fusion_checkpoint.relative_to(output_dir)
+            ),
+            "freqwise_envelope_knn_rank": str(
+                freqwise_envelope_checkpoint.relative_to(output_dir)
+            ),
+            "freqwise_3way_fusion_ensemble": str(
+                three_way_fusion_checkpoint.relative_to(output_dir)
+            ),
+            "freqwise_2way_fusion_ensemble": str(
+                two_way_fusion_checkpoint.relative_to(output_dir)
+            ),
+            "freqwise_logmel_full_envelope_fusion": str(
+                full_envelope_fusion_checkpoint.relative_to(output_dir)
+            ),
+            "kmeans_pseudolabel_mlp_knn_rank": str(
+                pseudolabel_checkpoint.relative_to(output_dir)
+            ),
+            "merl_beater_3model_fusion": str(
+                pseudolabel_fusion_checkpoint.relative_to(output_dir)
             ),
         }
     )
@@ -1499,6 +2008,65 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, object]:
                 "weights": LOGMEL_ENVELOPE_FUSION_WEIGHTS,
                 "threshold_calibration": "normal-only calibration ranks",
             },
+            "freqwise_envelope_knn_rank": {
+                "feature_dimension": ENVELOPE_BINS,
+                "band_count": FREQWISE_BAND_COUNT,
+                "band_width": int(freqwise_envelope_fit_bands.shape[2]),
+                "neighbors": args.knn_neighbors,
+                "distance": "cosine",
+                "input_features": "Hilbert envelope modulation spectrum",
+                "band_aggregation": "temperature-scaled log-mean-exp",
+                "aggregation_temperature": FREQWISE_LOGMEANEXP_TEMPERATURE,
+            },
+            "freqwise_3way_fusion_ensemble": {
+                "components": list(FREQWISE_3WAY_FUSION_WEIGHTS),
+                "weights": FREQWISE_3WAY_FUSION_WEIGHTS,
+                "threshold_calibration": "normal-only calibration ranks",
+            },
+            "freqwise_2way_fusion_ensemble": {
+                "components": list(FREQWISE_2WAY_FUSION_WEIGHTS),
+                "weights": FREQWISE_2WAY_FUSION_WEIGHTS,
+                "threshold_calibration": "normal-only calibration ranks",
+            },
+            "freqwise_logmel_full_envelope_fusion": {
+                "components": list(LOGMEL_ENVELOPE_FUSION_WEIGHTS),
+                "weights": LOGMEL_ENVELOPE_FUSION_WEIGHTS,
+                "equivalent_to": "logmel_envelope_2model_fusion",
+                "threshold_calibration": "normal-only calibration ranks",
+            },
+            "kmeans_pseudolabel_mlp_knn_rank": {
+                "architecture": "640 -> 256 -> 64 -> 10",
+                "pseudo_label_clusters": PSEUDO_LABEL_CLUSTER_COUNT,
+                "kmeans_random_state": PSEUDO_LABEL_RANDOM_STATE,
+                "kmeans_training_clips": len(fit_paths),
+                "cluster_counts": {
+                    str(cluster): int(count)
+                    for cluster, count in enumerate(
+                        np.bincount(
+                            pseudo_fit_labels,
+                            minlength=PSEUDO_LABEL_CLUSTER_COUNT,
+                        )
+                    )
+                },
+                "epochs_trained": len(pseudo_mlp_history),
+                "best_epoch": pseudo_mlp_best_epoch,
+                "loss": "cross-entropy on normal-only KMeans pseudo-labels",
+                "optimizer": "AdamW",
+                "weight_decay": PSEUDO_LABEL_WEIGHT_DECAY,
+                "training_feature_noise_std": PSEUDO_LABEL_NOISE_STD,
+                "embedding_dimension": 64,
+                "normal_fit_embeddings": len(pseudo_fit_embeddings),
+                "normal_validation_embeddings": len(
+                    pseudo_validation_embeddings
+                ),
+                "neighbors": args.knn_neighbors,
+                "distance": "cosine",
+            },
+            "merl_beater_3model_fusion": {
+                "components": list(PSEUDOLABEL_3MODEL_FUSION_WEIGHTS),
+                "weights": PSEUDOLABEL_3MODEL_FUSION_WEIGHTS,
+                "threshold_calibration": "normal-only calibration ranks",
+            },
         }
     )
 
@@ -1525,6 +2093,11 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, object]:
                     "envelope_dilated_fusion_ensemble",
                     "freqwise_logmel_knn_rank",
                     "logmel_envelope_2model_fusion",
+                    "freqwise_envelope_knn_rank",
+                    "freqwise_3way_fusion_ensemble",
+                    "freqwise_2way_fusion_ensemble",
+                    "freqwise_logmel_full_envelope_fusion",
+                    "merl_beater_3model_fusion",
                 )
                 else len(validation_paths)
             ),
@@ -1551,6 +2124,10 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, object]:
             report["training"] = model_training[name]
         if name == "freqwise_logmel_knn_rank":
             report["training"] = model_training[name]
+        if name == "freqwise_envelope_knn_rank":
+            report["training"] = model_training[name]
+        if name == "kmeans_pseudolabel_mlp_knn_rank":
+            report["training"] = model_training[name]
         if name == "hybrid_rank_fusion_ensemble":
             report["components"] = ensemble_components
             report["fusion"] = calibration["fusion"]
@@ -1562,6 +2139,17 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, object]:
             report["components"] = calibration["components"]
             report["component_weights"] = calibration["weights"]
             report["fusion"] = calibration["fusion"]
+        if name in (
+            "freqwise_3way_fusion_ensemble",
+            "freqwise_2way_fusion_ensemble",
+            "freqwise_logmel_full_envelope_fusion",
+            "merl_beater_3model_fusion",
+        ):
+            report["components"] = calibration["components"]
+            report["component_weights"] = calibration["weights"]
+            report["fusion"] = calibration["fusion"]
+            if name == "freqwise_logmel_full_envelope_fusion":
+                report["equivalent_to"] = calibration["equivalent_to"]
         new_model_reports[name] = report
         new_rows.append(
             _benchmark_row(

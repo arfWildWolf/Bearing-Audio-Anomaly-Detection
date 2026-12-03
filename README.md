@@ -256,6 +256,83 @@ reference Ω 0.6407; the benchmark does not establish a matched-protocol
 comparison. The new CSV and Markdown table retain historical rows, group by
 paradigm, and sort by Ω and pAUC descending.
 
+## Frequency-wise envelope fusion ablation
+
+Run the eleven-model comparison in a separate output directory:
+
+```powershell
+python comparative_study.py --device cuda --output-dir outputs/comparative_study_freqwise_fusion_extension
+```
+
+`freqwise_envelope_knn_rank` splits the 128-bin Hilbert-envelope modulation
+summary into eight 16-feature chunks, L2-normalizes each chunk, and scores
+cosine k-NN distances against normal fit clips. It combines chunk scores
+with temperature-scaled log-mean-exp and applies normal-rank calibration.
+The benchmark also evaluates `freqwise_3way_fusion_ensemble` with weights
+0.55 frequency-wise log-mel k-NN, 0.35 frequency-wise envelope k-NN, and
+0.10 dilated AE. `freqwise_2way_fusion_ensemble` uses 0.60 frequency-wise
+log-mel k-NN and 0.40 frequency-wise envelope k-NN. Both thresholds use
+normal-only calibration ranks.
+
+The new envelope scorer reached Ω 0.4900. The three-way and two-way fusions
+reached Ω 0.5699 and 0.5652. They did not beat existing
+`logmel_envelope_2model_fusion` (Ω 0.6332). The requested Dis BEATs reference
+is Ω 0.6407, so the existing fusion remains 0.0075 below it. All three added
+models had calibration FPR 0.09; their held-out FPR ranged from 0.16 to 0.18.
+
+The new benchmark output retains prior results and writes its 24-row,
+paradigm-grouped Ω/pAUC-sorted CSV, Markdown table, metrics, and checkpoints
+under `outputs/comparative_study_freqwise_fusion_extension/`.
+
+## Full-envelope fusion name
+
+The requested `freqwise_logmel_full_envelope_fusion` uses 0.65
+`freqwise_logmel_knn_rank` plus 0.35 `bearing_envelope_knn_rank`, with a
+normal-only recalibrated threshold. The existing
+`logmel_envelope_2model_fusion` already uses these exact components and
+weights. The new name is an explicit alias, not a different model; both
+entries scored Ω 0.6332 and pAUC 0.6117, with calibration FPR 0.09.
+
+The alias is recorded in a separate 12-model benchmark output. Prior results
+remain unchanged:
+
+```powershell
+python comparative_study.py --device cuda --output-dir outputs/comparative_study_full_envelope_extension
+```
+
+See `outputs/comparative_study_full_envelope_extension/benchmark.csv` and
+`benchmark_table.md` for the grouped, Ω/pAUC-sorted comparison.
+
+## KMeans pseudo-label extension
+
+Run the fourteen-new-model comparison, including the normal-only KMeans
+pseudo-attribute learner and its three-view fusion, into a separate directory:
+
+```powershell
+python comparative_study.py --device cuda --output-dir outputs/comparative_study_pseudolabel_extension
+```
+
+KMeans uses only L2-normalized 640-dimensional features from normal fit clips.
+The `640 -> 256 -> 64 -> 10` MLP learns those ten pseudo-labels with
+cross-entropy, AdamW weight decay, and mild Gaussian feature noise. Its
+L2-normalized 64-dimensional embeddings are scored by cosine k-NN against
+normal fit embeddings. Normal validation clips drive early stopping, and
+normal calibration ranks set the threshold. Test labels are read only for
+final evaluation.
+
+`merl_beater_3model_fusion` blends frequency-wise log-mel k-NN (0.50), full
+envelope k-NN (0.30), and the KMeans pseudo-label scorer (0.20). It excludes
+the dilated autoencoder and ArcFace. Calibration FPR was 0.09 for both new
+models. The pseudo-label scorer reached Ω 0.5872; the fusion reached Ω 0.6242
+and pAUC 0.5995. The existing two-model log-mel/envelope blend remains higher
+at Ω 0.6332. The name `merl_beater` describes the experiment goal, not a claim
+that it beats MERL; the comparison is not protocol-matched.
+
+The new output directory preserves earlier runs and contains the complete
+paradigm-grouped, Ω/pAUC-sorted table, CSV, metrics, per-file scores, and
+checkpoints:
+[`outputs/comparative_study_pseudolabel_extension/`](outputs/comparative_study_pseudolabel_extension/).
+
 ## Score new recordings
 
 ```powershell
